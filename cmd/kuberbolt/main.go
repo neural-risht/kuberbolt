@@ -109,6 +109,9 @@ func runInit(args []string) error {
 	fmt.Printf("Keystore: %s (encrypted, mode 0600)\n", idPath)
 	fmt.Printf("Config:   %s\n", cfgPath)
 	fmt.Println("Next: verify or set up your LND regtest wallet, then run `kuberbolt register`.")
+	fmt.Println("  Docker regtest helper: docker compose -f infra/docker-compose.infra.yml up -d")
+	fmt.Println("                         docker compose -f infra/docker-compose.pod.yml up -d")
+	fmt.Println("                         ./scripts/regtest-setup.sh")
 	return nil
 }
 
@@ -325,6 +328,7 @@ func runServe(args []string) error {
 	priceSats := fs.Int64("price", 50, "default price in sats for incoming L402 jobs")
 	listenAddr := fs.String("listen", "", "public/LAN L402 listen address (overrides config.json)")
 	localAddr := fs.String("local-api", "", "localhost tool API address (overrides config.json)")
+	lnDriver := fs.String("ln-driver", "mock", "lightning driver: mock or lnd")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -356,13 +360,16 @@ func runServe(args []string) error {
 	}
 	defer store.Close()
 
-	mockLN := ln.NewMock() // ponytail: mock driver until Phase 5 adds LND regtest gRPC
+	lnClient, err := openLNDriver(*lnDriver, cfg)
+	if err != nil {
+		return err
+	}
 	secret := make([]byte, 32)
 	_, _ = rand.Read(secret)
 
 	gw := &daemon.Gateway{
 		Secret:      secret,
-		LN:          mockLN,
+		LN:          lnClient,
 		Ledger:      store,
 		PriceSats:   *priceSats,
 		HoldTimeout: 120 * time.Second,
@@ -381,7 +388,7 @@ func runServe(args []string) error {
 		Nostr:       nostr.NewClient(cfg.Relays),
 		Ledger:      store,
 		Runner: &daemon.ClientRunner{
-			LN:     mockLN,
+			LN:     lnClient,
 			Ledger: store,
 			Policy: guardrails.DefaultPolicy(),
 			PubKey: id.PubKeyHex(),
@@ -400,7 +407,7 @@ func runServe(args []string) error {
 	fmt.Printf("Pod running (pubkey %s)\n", id.PubKeyHex())
 	fmt.Printf("  L402 gateway: http://%s\n", cfg.ListenAddr)
 	fmt.Printf("  Local API:    http://%s (bearer token set)\n", cfg.LocalAPIAddr)
-	fmt.Println("  LN driver:    mock (regtest LND arrives in Phase 5)")
+	fmt.Printf("  LN driver:    %s\n", *lnDriver)
 	<-ctx.Done()
 
 	shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -423,6 +430,7 @@ func runCall(args []string) error {
 	input := fs.String("input", "", "task input payload")
 	jobID := fs.String("job-id", "", "optional job id (random if omitted)")
 	dryRun := fs.Bool("dry-run", false, "validate guardrails without paying invoice")
+	lnDriver := fs.String("ln-driver", "mock", "lightning driver: mock or lnd")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -433,6 +441,15 @@ func runCall(args []string) error {
 		*jobID = "job-" + randomHex(6)
 	}
 
+	cfg := config.Default(*dataDir)
+	if loaded, err := config.Load(filepath.Join(*dataDir, "config.json")); err == nil {
+		cfg = loaded
+	}
+	lnClient, err := openLNDriver(*lnDriver, cfg)
+	if err != nil {
+		return err
+	}
+
 	store, err := ledger.Open(filepath.Join(*dataDir, "ledger.db"))
 	if err != nil {
 		return err
@@ -440,7 +457,7 @@ func runCall(args []string) error {
 	defer store.Close()
 
 	runner := &daemon.ClientRunner{
-		LN:     ln.NewMock(),
+		LN:     lnClient,
 		Ledger: store,
 		Policy: guardrails.DefaultPolicy(),
 	}
@@ -460,6 +477,26 @@ func runCall(args []string) error {
 		fmt.Printf("Output: %s\n", res.Output)
 	}
 	return nil
+}
+
+func openLNDriver(driver string, cfg config.Config) (ln.Client, error) {
+	switch driver {
+	case "mock":
+		return ln.NewMock(), nil
+	case "lnd":
+		c, err := ln.NewLND(cfg.LNDEndpoint, cfg.LNDTLSCertPath, cfg.LNDMacaroonPath)
+		if err != nil {
+			return nil, fmt.Errorf("%w\nGuided setup: run `docker compose -f infra/docker-compose.infra.yml up -d` and `./scripts/regtest-setup.sh`, then set lnd_endpoint, lnd_tls_cert_path, and lnd_macaroon_path in config.json", err)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if _, _, err := c.CheckNode(ctx); err != nil {
+			return nil, fmt.Errorf("LND node unreachable at %s: %w\nCheck that LND is running and unlocked", cfg.LNDEndpoint, err)
+		}
+		return c, nil
+	default:
+		return nil, fmt.Errorf("unknown --ln-driver %q (expected mock or lnd)", driver)
+	}
 }
 
 func splitCSV(s string) []string {

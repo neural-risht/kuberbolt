@@ -26,7 +26,7 @@ func Default(dataDir string) Config {
 		DataDir:         dataDir,
 		ListenAddr:      "0.0.0.0:8090",
 		LocalAPIAddr:    "127.0.0.1:8091",
-		LNDEndpoint:     "127.0.0.1:10009",
+		LNDEndpoint:     "https://127.0.0.1:8080",
 		LNDTLSCertPath:  filepath.Join(dataDir, "lnd", "tls.cert"),
 		LNDMacaroonPath: filepath.Join(dataDir, "lnd", "kuberbolt.macaroon"),
 		MaxPerJobSats:   500,
