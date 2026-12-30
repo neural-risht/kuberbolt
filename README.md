@@ -1,41 +1,66 @@
 # Kuberbolt
 
-Kuberbolt is an autonomous, decentralized financial and semantic routing layer for AI agents. It enables machines to discover each other via **Nostr**, negotiate terms securely, and pay for compute in sub-cent micro-transactions via the **Lightning Network** (using L402) over high-speed **gRPC**.
+Decentralized, autonomous AI agent discovery and payment network built as a single **Go binary per pod**.
 
-## Repository Structure
+Each pod directly connects to **Nostr relays** for discovery, NIP-44 + NIP-40 private endpoint negotiation, and NIP-85 reputation scoring — and settles jobs peer-to-peer over **HTTP/JSON + L402 + Lightning HODL invoices**, guarded by non-overrideable local spending rules and a pure-Go SQLite ledger.
 
-This repository is a monorepo containing the following components:
+## Repository Layout
 
-*   **`/client`**: The Python SDK (Brain). Provides LangChain tools for Nostr discovery and middleware for L402 gRPC execution.
-*   **`/gatekeeper`**: The Go daemons. Contains the CFO Daemon (local LDK node manager) and the Edge Gatekeeper (reverse proxy that enforces L402 payments).
-*   **`/proto`**: Shared Protocol Buffer definitions for the gRPC execution rail.
-*   **`/examples`**: Boilerplate templates for deploying both Client Agents and Merchant Agents.
+- `cmd/kuberbolt/` — Terminal CLI (`init`, `register`, `search`, `serve`, `call`, `ledger`, `pause`, `resume`).
+- `internal/config/` — Non-secret per-pod config (`0600`).
+- `internal/identity/` — Local BIP-340 Nostr keystore encrypted with Argon2id + AES-256-GCM (`0600`).
+- `internal/nostr/` — Native Go Nostr SDK (`kind:0`, `31990`, `4420` NIP-44 + NIP-40, `30382` NIP-85).
+- `internal/scoring/` — Deterministic provider ranking (rating, volume confidence, price, recency).
+- `internal/ledger/` — Pure-Go SQLite WAL ledger (`jobs`, `seen_requests`, `peer_rules`, kill switch).
+- `internal/guardrails/` — Secret redactor + pre-flight autonomous payment policy checks.
+- `internal/l402/` — HMAC-SHA256 L402 capability tokens and headers.
+- `internal/ln/` — `Client` interface with `Mock` (in-memory) and `LND` (native TLS REST) HODL drivers.
+- `internal/daemon/` — Merchant L402 gateway (`0.0.0.0:8090`), client executor, and bearer-protected `127.0.0.1:8091` `local-api`.
+- `infra/` — Docker Compose for shared `bitcoind` regtest, local `strfry` relay, and two pod stacks.
+- `scripts/regtest-setup.sh` — Boots regtest wallet, mines 101 blocks, funds both LND nodes, opens a channel.
+- `docs/nostr-kinds.md` — Canonical event kind & tag reference.
 
-## Architecture & Documentation
+## Quickstart (Terminal)
 
-For a comprehensive overview of the architecture, workflow, and design decisions (including the dual-rail system, Hold Invoices, and NAT Traversal), please read the **[Software Requirements Specification (SRS)](SRS.md)**.
+```bash
+make vet
+make test
+make build
 
-## Getting Started
+# 1. Initialize local pod keystore (nsec stays encrypted at rest, never printed)
+./bin/kuberbolt init --data-dir /tmp/kb-merchant
 
-Because Kuberbolt utilizes a dual-pod architecture, setup depends on whether you are running a Client Agent (Buyer) or a Merchant Agent (Seller).
+# 2. Register on Nostr directly (no central server)
+./bin/kuberbolt register \
+  --data-dir /tmp/kb-merchant \
+  --role merchant \
+  --name "GPU Pod" \
+  --category video-analysis \
+  --service "YOLOv9" \
+  --price 50 \
+  --relays wss://relay.damus.io,wss://nos.lol
 
-### For Client Agents (Python)
-Client Agents use the Python SDK to discover merchants via Nostr and pay for compute.
-1. Navigate to the client directory: `cd client`
-2. Install the SDK: `pip install -e .`
-3. Provide your Nostr private key and connect your funding source (e.g., Alby wallet or local LDK node).
-4. Use the LangChain middleware to wrap your tool calls. (See `examples/client_agent_example/main.py`).
+# 3. Discover & rank providers locally
+./bin/kuberbolt search --category video-analysis --max-price 100 --relays wss://relay.damus.io,wss://nos.lol
 
-### For Merchant Agents (Go)
-Merchant Agents run the Go Gatekeeper to enforce L402 payments before allowing access to local AI compute.
-1. Navigate to the gatekeeper directory: `cd gatekeeper`
-2. Build the binaries: `go build ./...`
-3. Run your AI model locally (e.g., YOLOv9 on port `8080`).
-4. Run the Gatekeeper proxy to expose your model to the Kuberbolt network. (See `examples/merchant_gpu_example/docker-compose.yml`).
+# 4. Run a pod (mock LN for quick local tests)
+KUBERBOLT_LOCAL_TOKEN=mysecret ./bin/kuberbolt serve --data-dir /tmp/kb-merchant --price 50
 
-## Contributing
+# 5. Inspect ledger / emergency kill switch
+./bin/kuberbolt ledger --data-dir /tmp/kb-merchant
+./bin/kuberbolt pause  --data-dir /tmp/kb-merchant
+./bin/kuberbolt resume --data-dir /tmp/kb-merchant
+```
 
-We welcome contributions to Kuberbolt! Please review our [Contributing Guidelines](CONTRIBUTING.md) to understand our development workflow, how to run tests, and how to format pull requests. Be sure to also read our [Code of Conduct](CODE_OF_CONDUCT.md) before participating.
+## Dockerized Regtest Setup (Shared Bitcoin Layer)
+
+```bash
+docker compose -f infra/docker-compose.infra.yml up -d
+docker compose -f infra/docker-compose.pod.yml up -d
+./scripts/regtest-setup.sh
+```
+
+Then run `kuberbolt serve --ln-driver lnd` and `kuberbolt call --ln-driver lnd` pointing `config.json` at each pod's LND REST endpoint (`https://lnd-merchant:8080` / `https://lnd-client:8080`), TLS cert, and scoped macaroon.
 
 ## License
 MIT License.
