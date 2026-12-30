@@ -1,0 +1,85 @@
+services:
+  lnd-merchant:
+    image: lightninglabs/lnd:v0.18.3-beta
+    container_name: kuberbolt-lnd-merchant
+    command:
+      - --bitcoin.active
+      - --bitcoin.regtest
+      - --bitcoin.node=bitcoind
+      - --bitcoind.rpchost=bitcoind:18443
+      - --bitcoind.rpcuser=kuberbolt
+      - --bitcoind.rpcpass=kuberbolt-regtest-pass
+      - --bitcoind.zmqpubrawblock=tcp://bitcoind:28332
+      - --bitcoind.zmqpubrawtx=tcp://bitcoind:28333
+      - --rpclisten=0.0.0.0:10009
+      - --restlisten=0.0.0.0:8080
+      - --listen=0.0.0.0:9735
+      - --tlsextradomain=lnd-merchant
+      - --alias=kuberbolt-merchant
+      - --noseedbackup
+    ports:
+      - "8081:8080"
+      - "9735:9735"
+    volumes:
+      - lnd-merchant-data:/root/.lnd
+
+  lnd-client:
+    image: lightninglabs/lnd:v0.18.3-beta
+    container_name: kuberbolt-lnd-client
+    command:
+      - --bitcoin.active
+      - --bitcoin.regtest
+      - --bitcoin.node=bitcoind
+      - --bitcoind.rpchost=bitcoind:18443
+      - --bitcoind.rpcuser=kuberbolt
+      - --bitcoind.rpcpass=kuberbolt-regtest-pass
+      - --bitcoind.zmqpubrawblock=tcp://bitcoind:28332
+      - --bitcoind.zmqpubrawtx=tcp://bitcoind:28333
+      - --rpclisten=0.0.0.0:10009
+      - --restlisten=0.0.0.0:8080
+      - --listen=0.0.0.0:9736
+      - --tlsextradomain=lnd-client
+      - --alias=kuberbolt-client
+      - --noseedbackup
+    ports:
+      - "8082:8080"
+      - "9736:9736"
+    volumes:
+      - lnd-client-data:/root/.lnd
+
+  pod-merchant:
+    build: ..
+    container_name: kuberbolt-pod-merchant
+    depends_on: [lnd-merchant]
+    environment:
+      - KUBERBOLT_PASSPHRASE=${KUBERBOLT_MERCHANT_PASS:-merchant-dev-pass}
+      - KUBERBOLT_LOCAL_TOKEN=${KUBERBOLT_MERCHANT_TOKEN:-merchant-local-token}
+    volumes:
+      - pod-merchant-data:/home/kuberbolt/.kuberbolt
+      - lnd-merchant-data:/lnd:ro
+    ports:
+      - "8090:8090"
+    entrypoint: ["sh", "-c", "sleep infinity"]
+
+  pod-client:
+    build: ..
+    container_name: kuberbolt-pod-client
+    depends_on: [lnd-client]
+    environment:
+      - KUBERBOLT_PASSPHRASE=${KUBERBOLT_CLIENT_PASS:-client-dev-pass}
+      - KUBERBOLT_LOCAL_TOKEN=${KUBERBOLT_CLIENT_TOKEN:-client-local-token}
+    volumes:
+      - pod-client-data:/home/kuberbolt/.kuberbolt
+      - lnd-client-data:/lnd:ro
+    entrypoint: ["sh", "-c", "sleep infinity"]
+
+volumes:
+  lnd-merchant-data:
+  lnd-client-data:
+  pod-merchant-data:
+  pod-client-data:
+
+networks:
+  default:
+    external: true
+    name: kuberbolt-net
